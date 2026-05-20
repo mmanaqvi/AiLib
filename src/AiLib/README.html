@@ -1,0 +1,286 @@
+<h1>AiLib</h1>
+<p>Lightweight multi-provider AI library for .NET with RAG, agents, structured output, memory, and observability.</p>
+<h2>Quick Start</h2>
+<pre><code class="language-csharp">// Minimal: just call an LLM
+var ai = new AiServiceBuilder()
+    .WithConfig(new AiProviderConfig())
+    .Build();
+
+var answer = await ai.Client(&quot;gemini&quot;).AskAsync(&quot;What is 2+2?&quot;);
+</code></pre>
+<h2>ASP.NET Core Integration</h2>
+<pre><code class="language-csharp">// Program.cs — from appsettings.json
+builder.Services.AddAiLib(builder.Configuration.GetSection(&quot;AI&quot;), &quot;./ai_data&quot;);
+
+// Or with full DI integration (auto-resolves IHttpClientFactory + ILoggerFactory):
+builder.Services.AddAiLib(config, &quot;./ai_data&quot;, b =&gt;
+{
+    b.RequireProviders(&quot;gemini&quot;);
+    b.WithGuardrails(g =&gt; g.AddPiiRule());
+});
+
+// Or manual builder:
+builder.Services.AddAiLib(b =&gt;
+{
+    b.WithConfig(config);
+    b.WithMemoryDir(&quot;./ai_data&quot;);
+    b.WithHttpClientFactory(sp.GetRequiredService&lt;IHttpClientFactory&gt;());
+    b.WithLogger(loggerFactory.CreateLogger(&quot;AiLib&quot;));
+    b.WithGuardrails(g =&gt; g.AddRule(&quot;no-code&quot;, (_, r) =&gt; !r.Contains(&quot;```&quot;), &quot;No code blocks&quot;));
+    b.RequireProviders(&quot;gemini&quot;, &quot;groq&quot;);
+});
+
+// Inject anywhere
+public class MyService(AiService ai)
+{
+    public async Task&lt;string&gt; Explain(string error)
+        =&gt; await ai.Client(&quot;gemini&quot;).AskAsync($&quot;Explain: {error}&quot;) ?? &quot;Could not generate explanation&quot;;
+}
+</code></pre>
+<h2>Configuration (appsettings.json)</h2>
+<pre><code class="language-json">{
+  &quot;AI&quot;: {
+    &quot;Ollama&quot;: { &quot;Provider&quot;: &quot;ollama&quot;, &quot;BaseUrl&quot;: &quot;http://localhost:11434/api/generate&quot;, &quot;Model&quot;: &quot;llama3.1:8b&quot; },
+    &quot;Gemini&quot;: { &quot;Provider&quot;: &quot;gemini&quot;, &quot;BaseUrl&quot;: &quot;https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent&quot;, &quot;ApiKey&quot;: &quot;...&quot;, &quot;Model&quot;: &quot;gemini-flash-latest&quot; },
+    &quot;Groq&quot;: { &quot;Provider&quot;: &quot;groq&quot;, &quot;BaseUrl&quot;: &quot;https://api.groq.com/openai/v1/chat/completions&quot;, &quot;ApiKey&quot;: &quot;...&quot;, &quot;Model&quot;: &quot;llama-3.1-8b-instant&quot; },
+    &quot;Embedding&quot;: { &quot;Provider&quot;: &quot;ollama&quot;, &quot;BaseUrl&quot;: &quot;http://localhost:11434/api/embed&quot;, &quot;Model&quot;: &quot;nomic-embed-text&quot; },
+    &quot;Chunking&quot;: { &quot;Strategy&quot;: &quot;Recursive&quot;, &quot;ChunkSize&quot;: 256, &quot;Overlap&quot;: 50 },
+    &quot;HydeProvider&quot;: &quot;ollama&quot;
+  }
+}
+</code></pre>
+<h2>Features</h2>
+<h3>Simple Ask</h3>
+<pre><code class="language-csharp">var answer = await ai.Client(&quot;gemini&quot;).AskAsync(&quot;Translate &#39;hello&#39; to French&quot;);
+</code></pre>
+<h3>Structured Output</h3>
+<pre><code class="language-csharp">var schema = JsonResponseSchema.FromProperties(&quot;result&quot;, new() { [&quot;answer&quot;] = &quot;string&quot;, [&quot;confidence&quot;] = &quot;number&quot; });
+var result = await ai.Client(&quot;gemini&quot;).AskStructuredAsync&lt;MyType&gt;(&quot;...&quot;, schema);
+if (result.ParsedSuccessfully) Console.WriteLine(result.Data);
+</code></pre>
+<h3>Chain-of-Thought Reasoning</h3>
+<pre><code class="language-csharp">var result = await ai.Client(&quot;gemini&quot;).AskWithReasoningAsync(&quot;Why did the build fail?&quot;);
+Console.WriteLine($&quot;Reasoning: {result.Reasoning}&quot;);
+Console.WriteLine($&quot;Answer: {result.Answer}&quot;);
+</code></pre>
+<h3>Streaming</h3>
+<pre><code class="language-csharp">await foreach (var token in ai.Client(&quot;ollama&quot;).AskStreamAsync(&quot;Write a poem&quot;))
+    Console.Write(token);
+</code></pre>
+<h3>Disable RAG for a Specific Call</h3>
+<pre><code class="language-csharp">var raw = await ai.Client(&quot;gemini&quot;).WithoutRag().AskAsync(&quot;Raw LLM call, no memory retrieval&quot;);
+</code></pre>
+<h3>Custom Provider</h3>
+<pre><code class="language-csharp">var config = new AiProviderConfig();
+config.AddProvider(&quot;vllm&quot;, new AiConfig
+{
+    Provider = &quot;vllm&quot;,
+    BaseUrl = &quot;http://gpu-server:8000/v1/chat/completions&quot;,
+    Model = &quot;llama3&quot;
+});
+</code></pre>
+<h3>Retry Policy</h3>
+<pre><code class="language-csharp">config.Gemini.Retry = new RetryPolicy { MaxRetries = 3, InitialDelay = TimeSpan.FromSeconds(2) };
+// Or disable retries:
+config.Ollama.Retry = RetryPolicy.None;
+// Aggressive (4 retries, 500ms start):
+config.Groq.Retry = RetryPolicy.Aggressive;
+</code></pre>
+<h3>Configuration Validation</h3>
+<pre><code class="language-csharp">// Fail fast at startup if API keys are missing:
+var ai = new AiServiceBuilder()
+    .WithConfig(config)
+    .RequireProviders(&quot;gemini&quot;, &quot;groq&quot;)
+    .Build(); // throws AiConfigException if invalid
+
+// Or validate manually:
+var errors = ConfigValidator.Validate(config, &quot;gemini&quot;);
+if (errors.Count &gt; 0) Console.WriteLine(string.Join(&quot;\n&quot;, errors));
+</code></pre>
+<h3>Agents (ReAct)</h3>
+<pre><code class="language-csharp">var tools = new ToolRegistry();
+tools.Register(&quot;lookup&quot;, &quot;Look up a profile&quot;, async args =&gt; await db.GetProfile(args[&quot;id&quot;]));
+
+var agent = ai.CreateAgent(tools, maxSteps: 5, provider: &quot;gemini&quot;);
+var result = await agent.RunAsync(&quot;Find profile 12345 and explain its errors&quot;);
+</code></pre>
+<h3>Guardrails</h3>
+<pre><code class="language-csharp">var ai = new AiServiceBuilder()
+    .WithConfig(config)
+    .WithGuardrails(g =&gt;
+    {
+        g.AddRule(&quot;no-code&quot;, (_, r) =&gt; !r.Contains(&quot;```&quot;), &quot;Don&#39;t include code blocks&quot;);
+        g.AddRule(&quot;max-sentences&quot;, (_, r) =&gt; r.Split(&#39;.&#39;).Length &lt;= 5, &quot;Keep it under 5 sentences&quot;);
+        g.AddPiiRule();       // Block any PII in responses
+        g.AddPiiLeakRule();   // Block only hallucinated PII
+    })
+    .Build();
+</code></pre>
+<h3>PII Detection &amp; Redaction</h3>
+<pre><code class="language-csharp">// Detect PII
+var found = PiiRedactor.Detect(&quot;SSN: 123-45-6789, email: user@test.com&quot;);
+// [(&quot;SSN&quot;, &quot;123-45-6789&quot;), (&quot;Email&quot;, &quot;user@test.com&quot;)]
+
+// Check for PII
+if (PiiRedactor.ContainsPii(userInput)) { /* handle */ }
+
+// Redact PII
+var safe = PiiRedactor.Redact(&quot;Call 555-123-4567&quot;);
+// &quot;Call [PHONE]&quot;
+</code></pre>
+<h3>Document Ingestion</h3>
+<pre><code class="language-csharp">// Load and ingest files into RAG
+await ai.IngestFilesAsync(&quot;./knowledge_base&quot;);
+
+// Ingest from URL
+await ai.IngestUrlAsync(&quot;https://docs.example.com/faq&quot;);
+
+// Custom loader
+var loader = new FileDocumentLoader(&quot;.md&quot;, &quot;.txt&quot;);
+var docs = await loader.LoadAsync(&quot;./docs&quot;);
+await ai.IngestAsync(docs, type: &quot;documentation&quot;);
+</code></pre>
+<h3>Pluggable Memory Storage</h3>
+<pre><code class="language-csharp">// Use custom storage backend (SQLite, Redis, etc.)
+var ai = new AiServiceBuilder()
+    .WithConfig(config)
+    .WithMemoryStore(new MyRedisMemoryStore(connectionString))
+    .Build();
+
+// Implement MemoryStoreBase for easy custom backends:
+public class SqliteMemoryStore : MemoryStoreBase
+{
+    protected override List&lt;AiMemoryEntry&gt; LoadEntries() =&gt; db.Query&lt;AiMemoryEntry&gt;(&quot;SELECT * FROM entries&quot;);
+    protected override void PersistEntries(List&lt;AiMemoryEntry&gt; entries) =&gt; db.BulkUpsert(entries);
+    protected override string LoadKnowledgeBase() =&gt; db.GetValue(&quot;kb&quot;) ?? &quot;&quot;;
+    protected override void PersistKnowledgeBase(string kb) =&gt; db.SetValue(&quot;kb&quot;, kb);
+}
+</code></pre>
+<h3>Pluggable Vector Store</h3>
+<pre><code class="language-csharp">// Use external vector database (Qdrant, pgvector, Pinecone, etc.)
+var ai = new AiServiceBuilder()
+    .WithConfig(config)
+    .WithVectorStore(new QdrantVectorStore(&quot;http://localhost:6333&quot;))
+    .Build();
+
+// Implement IVectorStore:
+public class QdrantVectorStore : IVectorStore
+{
+    public int Count =&gt; /* query Qdrant */;
+    public void Store(string id, float[] embedding) =&gt; /* upsert */;
+    public List&lt;(string id, float similarity)&gt; Search(float[] query, int topK, HashSet&lt;string&gt;? filterIds, Dictionary&lt;string, string&gt;? metadataFilter) =&gt; /* search with filters */;
+    // ...
+}
+</code></pre>
+<h3>OpenTelemetry Tracing</h3>
+<pre><code class="language-csharp">// Register the AiLib activity source
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t =&gt; t.AddSource(AiTelemetry.SourceName));
+
+// Spans created automatically:
+//   ai.generate  — LLM calls (provider, model, type, cached, prompt/response chars)
+//   ai.stream    — streaming calls
+//   ai.embed     — embedding generation
+//   ai.rag.retrieve — RAG retrieval
+//   ai.agent.step   — agent tool calls
+</code></pre>
+<h3>ILogger Integration</h3>
+<pre><code class="language-csharp">var ai = new AiServiceBuilder()
+    .WithConfig(config)
+    .WithLogger(loggerFactory.CreateLogger(&quot;AiLib&quot;))
+    .Build();
+
+// Or with ILoggerFactory:
+builder.WithLoggerFactory(loggerFactory);
+</code></pre>
+<h3>JSON Serializer Choice</h3>
+<pre><code class="language-csharp">// Switch to System.Text.Json (lighter, no Newtonsoft dependency at runtime)
+AiJson.UseSystemTextJson();
+
+// Or back to Newtonsoft (default)
+AiJson.UseNewtonsoft();
+
+// Or fully custom:
+AiJson.SetSerializer(new MyCustomSerializer());
+</code></pre>
+<h2>Architecture</h2>
+<pre><code>AiServiceBuilder → AiService (singleton)
+                      ├── Client(&quot;provider&quot;) → AiClient (per-provider, cached)
+                      │     ├── RetryPolicy (exponential backoff)
+                      │     ├── UseRag toggle
+                      │     └── OpenTelemetry spans
+                      ├── Memory → IAiMemoryStore (file/custom/MemoryStoreBase)
+                      │     ├── BM25 keyword index
+                      │     ├── IVectorStore (in-memory/Qdrant/pgvector)
+                      │     └── HybridSearcher (RRF fusion + HyDE)
+                      ├── Costs → CostTracker
+                      ├── Guardrails → OutputGuardrails + PiiRedactor
+                      ├── Conversations → ConversationStore
+                      ├── DocumentIngestion → IDocumentLoader → Chunker → Embedder
+                      └── CreateAgent/CreateReflector/CreateDecomposer
+</code></pre>
+<h2>Providers Supported</h2>
+<table>
+<thead>
+<tr>
+<th>Provider</th>
+<th>Type</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Ollama</td>
+<td>Local</td>
+<td>Free, no API key needed</td>
+</tr>
+<tr>
+<td>Gemini</td>
+<td>Cloud</td>
+<td>Free tier available</td>
+</tr>
+<tr>
+<td>Groq</td>
+<td>Cloud</td>
+<td>Free tier, very fast</td>
+</tr>
+<tr>
+<td>Cerebras</td>
+<td>Cloud</td>
+<td>Free tier, fast</td>
+</tr>
+<tr>
+<td>OpenRouter</td>
+<td>Cloud</td>
+<td>Pay-per-use, many models</td>
+</tr>
+<tr>
+<td>OpenAI</td>
+<td>Cloud</td>
+<td>Pay-per-use</td>
+</tr>
+<tr>
+<td>Azure OpenAI</td>
+<td>Cloud</td>
+<td>Enterprise</td>
+</tr>
+<tr>
+<td>Custom</td>
+<td>Any</td>
+<td>Register with <code>AddProvider()</code></td>
+</tr>
+</tbody></table>
+<h2>Running Tests</h2>
+<pre><code class="language-bash">dotnet test MCDSWebApp/AiLib.Tests/AiLib.Tests.csproj
+</code></pre>
+<p>Test files:</p>
+<ul>
+<li><code>ChunkingTests.cs</code> — text chunking strategies</li>
+<li><code>Bm25IndexTests.cs</code> — keyword search scoring</li>
+<li><code>VectorStoreTests.cs</code> — cosine similarity + vector search</li>
+<li><code>AiMemoryStoreTests.cs</code> — persistence, dedup, caching</li>
+<li><code>ChainOfThoughtTests.cs</code> — CoT tag parsing</li>
+<li><code>FeatureTests.cs</code> — guardrails, cost tracker, conversations, prompts</li>
+<li><code>AgentTests.cs</code> — tool registry, tool call parsing, caching</li>
+<li><code>AiServiceTests.cs</code> — builder, DI, client caching</li>
+<li><code>NewFeatureTests.cs</code> — config validation, PII, retry, document loader, JSON, IVectorStore</li>
+</ul>

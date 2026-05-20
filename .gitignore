@@ -1,0 +1,56 @@
+# Build outputs
+bin/
+obj/
+out/
+dist/
+publish/
+
+# IDE and editor files
+.vs/
+.vshistory/
+.vscode/
+*.user
+*.suo
+*.DotSettings.user
+*.sln.docstates
+
+# NuGet
+*.nupkg
+packages/
+
+# OS files
+Thumbs.db
+.DS_Store
+~$*
+
+# Test results
+TestResults/
+*.trx
+
+# Secrets
+appsettings.Development.json
+appsettings.Local.json
+*.pfx
+*.key
+
+# Projects not shared (only AiLib and AiLib.Tests are public)
+src/HBaseClient/
+src/MCDSDataViewer/
+src/MCDSWebApi/
+src/RedshiftLib/
+
+# Docs not shared
+docs/ai_log.txt
+docs/Notes.txt
+docs/create_pptx.py
+docs/Presentation_MCDSDataViewer.pptx
+docs/Presentation_MCDSDataViewer.zip
+docs/UI_DESIGN_RULES.md
+docs/userguide_v3_addendum.html
+docs/userguide.html
+docs/.vshistory/
+
+# Solution file (references other projects)
+MCDSWebDataViewer.slnx
+Directory.Build.rsp
+global.json
